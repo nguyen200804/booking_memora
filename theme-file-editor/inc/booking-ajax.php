@@ -39,7 +39,7 @@ function memora_ajax_get_slots() {
         $location_id = memora_get_location_id_from_room( $room_id );
     }
 
-    $all_slots    = memora_generate_time_slots( '', '', 0, $location_id );
+    $all_slots    = memora_generate_time_slots( '', '', 0, $location_id, $date );
     $pkg_duration = ( '' !== $package_name && function_exists( 'memora_get_package_duration' ) )
         ? memora_get_package_duration( $package_name, $location_id )
         : 0;

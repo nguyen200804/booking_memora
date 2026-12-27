@@ -605,3 +605,95 @@ function memora_register_vietqr_field_group() {
 //====================================
 // END - FIELD GROUP: CẤU HÌNH VIETQR THANH TOÁN
 //====================================
+
+
+
+
+
+//====================================
+// START - FIELD GROUP: TRƯỜNG HỢP NGOẠI LỆ LỊCH CHỤP ẢNH
+//====================================
+add_action( 'acf/init', 'memora_register_schedule_exception_field_group' );
+function memora_register_schedule_exception_field_group() {
+    if ( ! function_exists( 'acf_add_local_field_group' ) ) {
+        return;
+    }
+
+    acf_add_local_field_group( array(
+        'key'      => 'group_memora_schedule_exceptions',
+        'title'    => 'Trường hợp ngoại lệ lịch chụp ảnh',
+        'fields'   => array(
+            array(
+                'key'          => 'field_truong_hop_ngoai_le',
+                'label'        => 'Trường hợp ngoại lệ',
+                'name'         => 'truong_hop_ngoai_le',
+                'type'         => 'repeater',
+                'instructions' => 'Cấu hình thời gian bắt đầu, kết thúc và dãn cách riêng cho những ngày đặc biệt (ngày lễ, sự kiện...). Nếu ngày được chọn trùng với danh sách này, hệ thống sẽ ưu tiên áp dụng cấu hình ngoại lệ thay cho cấu hình mặc định.',
+                'required'     => 0,
+                'layout'       => 'table',
+                'button_label' => '+ Thêm ngày ngoại lệ',
+                'sub_fields'   => array(
+                    array(
+                        'key'            => 'field_ngoai_le_ngay_ap_dung',
+                        'label'          => 'Ngày áp dụng',
+                        'name'           => 'ngay_ap_dung',
+                        'type'           => 'date_picker',
+                        'required'       => 1,
+                        'display_format' => 'd/m/Y',
+                        'return_format'  => 'Y-m-d',
+                        'first_day'      => 1,
+                    ),
+                    array(
+                        'key'            => 'field_ngoai_le_thoi_gian_bat_dau',
+                        'label'          => 'Thời gian bắt đầu',
+                        'name'           => 'thoi_gian_bat_dau',
+                        'type'           => 'time_picker',
+                        'required'       => 1,
+                        'display_format' => 'H:i',
+                        'return_format'  => 'H:i',
+                    ),
+                    array(
+                        'key'            => 'field_ngoai_le_thoi_gian_ket_thuc',
+                        'label'          => 'Thời gian kết thúc',
+                        'name'           => 'thoi_gian_ket_thuc',
+                        'type'           => 'time_picker',
+                        'required'       => 1,
+                        'display_format' => 'H:i',
+                        'return_format'  => 'H:i',
+                    ),
+                    array(
+                        'key'          => 'field_ngoai_le_dan_cach_gio_chup',
+                        'label'        => 'Dãn cách (phút)',
+                        'name'         => 'dan_cach_gio_chup',
+                        'type'         => 'number',
+                        'required'     => 1,
+                        'min'          => 1,
+                        'step'         => 1,
+                        'append'       => 'phút',
+                        'placeholder'  => 'VD: 15',
+                    ),
+                ),
+            ),
+        ),
+        'location' => array(
+            array(
+                array(
+                    'param'    => 'options_page',
+                    'operator' => '==',
+                    'value'    => 'cau-hinh-thoi-gian-chup-anh',
+                ),
+            ),
+            array(
+                array(
+                    'param'    => 'taxonomy',
+                    'operator' => '==',
+                    'value'    => 'dia-chi',
+                ),
+            ),
+        ),
+        'active'   => true,
+    ) );
+}
+//====================================
+// END - FIELD GROUP: TRƯỜNG HỢP NGOẠI LỆ LỊCH CHỤP ẢNH
+//====================================

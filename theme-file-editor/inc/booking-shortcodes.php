@@ -62,9 +62,9 @@ add_shortcode( 'choose_time', 'memora_shortcode_choose_time' );
 function memora_shortcode_choose_time( $atts ) {
     // Tra ngược: tìm ID post dia-chi từ phong_id trên URL
     $location_id = memora_resolve_booking_location_id();
-    $slots       = memora_generate_time_slots( '', '', 0, $location_id );
+    $today_d_m_y = current_time( 'd/m/Y' );
+    $slots       = memora_generate_time_slots( '', '', 0, $location_id, $today_d_m_y );
 
-    $today_d_m_y  = current_time( 'd/m/Y' );
     $current_h_i  = current_time( 'H:i' );
     $booked_slots = function_exists( 'memora_get_booked_slots' ) ? memora_get_booked_slots( $today_d_m_y, 0, $location_id ) : array();
 

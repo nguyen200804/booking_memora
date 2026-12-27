@@ -149,7 +149,7 @@ function memora_crm_ajax_get_schedule() {
     $config_interval = 5; // Mặc định 5 phút theo biểu mẫu thực tế của studio
 
     if ( function_exists( 'memora_get_booking_config' ) ) {
-        $cfg = memora_get_booking_config( $dia_chi_id );
+        $cfg = memora_get_booking_config( $dia_chi_id, $date_ymd );
         if ( ! empty( $cfg['start_time'] ) ) $config_start = $cfg['start_time'];
         if ( ! empty( $cfg['end_time'] ) )   $config_end   = $cfg['end_time'];
     }

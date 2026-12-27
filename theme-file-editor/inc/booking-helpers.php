@@ -274,21 +274,77 @@ function memora_resolve_booking_location_id() {
 // END - RESOLVE: XÁC ĐỊNH TERM ID ĐỊA CHỂ TỪ THAM SỐ URL
 //====================================
 /**
+ * Chuẩn hóa chuỗi ngày (Y-m-d, d/m/Y, Ymd) về định dạng Y-m-d.
+ *
+ * @param string $date_str Chuỗi ngày đầu vào.
+ * @return string Định dạng Y-m-d hoặc '' nếu không hợp lệ.
+ */
+function memora_normalize_date_ymd( $date_str ) {
+    $date_str = trim( (string) $date_str );
+    if ( '' === $date_str ) {
+        return '';
+    }
+
+    if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date_str ) ) {
+        return $date_str;
+    }
+
+    if ( preg_match( '/^\d{8}$/', $date_str ) ) {
+        $dt = DateTime::createFromFormat( 'Ymd', $date_str );
+        return $dt ? $dt->format( 'Y-m-d' ) : '';
+    }
+
+    if ( strpos( $date_str, '/' ) !== false ) {
+        $dt = DateTime::createFromFormat( 'd/m/Y', $date_str );
+        return $dt ? $dt->format( 'Y-m-d' ) : '';
+    }
+
+    if ( strpos( $date_str, '-' ) !== false ) {
+        $dt = DateTime::createFromFormat( 'd-m-Y', $date_str );
+        return $dt ? $dt->format( 'Y-m-d' ) : '';
+    }
+
+    return '';
+}
+
+/**
+ * Chuẩn hóa chuỗi giờ (H:i hoặc H:i:s) về H:i.
+ *
+ * @param string $time_str Chuỗi giờ đầu vào.
+ * @return string Định dạng H:i hoặc '' nếu không hợp lệ.
+ */
+function memora_normalize_time_hi( $time_str ) {
+    $time_str = trim( (string) $time_str );
+    if ( '' === $time_str ) {
+        return '';
+    }
+
+    if ( preg_match( '/^(\d{1,2}):(\d{2})/', $time_str, $matches ) ) {
+        return sprintf( '%02d:%02d', intval( $matches[1] ), intval( $matches[2] ) );
+    }
+
+    return $time_str;
+}
+
+/**
  * Lấy cấu hình giờ chụp & gói chụp theo địa chỉ (taxonomy: dia-chi).
  *
  * $location_id là term_id của taxonomy 'dia-chi'.
  * Dùng cú pháp 'term_{id}' để đọc ACF field từ taxonomy term.
  * Fallback về ACF Options Page nếu không tìm thấy hoặc field trống.
+ * Nếu truyền $date và trùng với repeater `truong_hop_ngoai_le`, sẽ ghi đè start_time, end_time, interval.
  *
- * @param int $location_id  term_id của taxonomy 'dia-chi'. 0 để dùng Options.
- * @return array { start_time, end_time, interval, packages }
+ * @param int    $location_id  term_id của taxonomy 'dia-chi'. 0 để dùng Options.
+ * @param string $date         Ngày cần kiểm tra ngoại lệ (d/m/Y hoặc Y-m-d).
+ * @return array { start_time, end_time, interval, packages, location_id, is_exception }
  */
-function memora_get_booking_config( $location_id = 0 ) {
-    $start_time  = '';
-    $end_time    = '';
-    $interval    = 15;
-    $packages    = array();
-    $location_id = intval( $location_id );
+function memora_get_booking_config( $location_id = 0, $date = '' ) {
+    $start_time   = '';
+    $end_time     = '';
+    $interval     = 15;
+    $packages     = array();
+    $location_id  = intval( $location_id );
+    $is_exception = false;
 
     if ( function_exists( 'get_field' ) ) {
         // Dùng cú pháp 'term_{id}' — ACF đọc field từ taxonomy term
@@ -329,14 +385,54 @@ function memora_get_booking_config( $location_id = 0 ) {
         if ( empty( $packages ) ) {
             $packages = get_field( 'cac_goi_chup_anh', 'option' );
         }
+
+        // --- Kiểm tra Trường hợp ngoại lệ theo ngày (ưu tiên term -> fallback option) ---
+        $target_ymd = memora_normalize_date_ymd( $date );
+        if ( '' !== $target_ymd ) {
+            $exception_sources = array();
+            if ( $acf_source ) {
+                $exception_sources[] = $acf_source;
+            }
+            $exception_sources[] = 'option';
+
+            foreach ( $exception_sources as $src ) {
+                $exceptions = get_field( 'truong_hop_ngoai_le', $src );
+                if ( empty( $exceptions ) || ! is_array( $exceptions ) ) {
+                    continue;
+                }
+
+                foreach ( $exceptions as $ex ) {
+                    $ex_date = isset( $ex['ngay_ap_dung'] ) ? memora_normalize_date_ymd( $ex['ngay_ap_dung'] ) : '';
+                    if ( $ex_date !== $target_ymd ) {
+                        continue;
+                    }
+
+                    if ( ! empty( $ex['thoi_gian_bat_dau'] ) ) {
+                        $start_time = memora_normalize_time_hi( $ex['thoi_gian_bat_dau'] );
+                    }
+                    if ( ! empty( $ex['thoi_gian_ket_thuc'] ) ) {
+                        $end_time = memora_normalize_time_hi( $ex['thoi_gian_ket_thuc'] );
+                    }
+                    if ( ! empty( $ex['dan_cach_gio_chup'] ) && intval( $ex['dan_cach_gio_chup'] ) > 0 ) {
+                        $interval = intval( $ex['dan_cach_gio_chup'] );
+                    }
+                    $is_exception = true;
+                    break 2;
+                }
+            }
+        }
     }
 
     // Dự phòng giá trị mặc định nếu chưa cấu hình
     if ( empty( $start_time ) ) {
         $start_time = '10:00';
+    } else {
+        $start_time = memora_normalize_time_hi( $start_time );
     }
     if ( empty( $end_time ) ) {
         $end_time = '22:00';
+    } else {
+        $end_time = memora_normalize_time_hi( $end_time );
     }
     $interval = ! empty( $interval ) ? intval( $interval ) : 15;
     if ( $interval <= 0 ) {
@@ -360,11 +456,12 @@ function memora_get_booking_config( $location_id = 0 ) {
     }
 
     return array(
-        'start_time'  => $start_time,
-        'end_time'    => $end_time,
-        'interval'    => $interval,
-        'packages'    => $packages,
-        'location_id' => $location_id,
+        'start_time'   => $start_time,
+        'end_time'     => $end_time,
+        'interval'     => $interval,
+        'packages'     => $packages,
+        'location_id'  => $location_id,
+        'is_exception' => $is_exception,
     );
 }
 
@@ -435,10 +532,11 @@ function memora_get_package_duration( $package_name, $location_id = 0 ) {
  * @param string     $end_time          Giờ kết thúc (HH:MM). Để trống để lấy từ config.
  * @param int        $interval_minutes  Khoảng cách giữa các slot (phút).
  * @param int|string $location_id       ID post dia-chi để lấy config theo địa chỉ.
+ * @param string     $date              Ngày cần kiểm tra ngoại lệ (d/m/Y hoặc Y-m-d).
  * @return array Mảng chuỗi khung giờ ('HH:MM').
  */
-function memora_generate_time_slots( $start_time = '', $end_time = '', $interval_minutes = 0, $location_id = 0 ) {
-    $config = memora_get_booking_config( $location_id );
+function memora_generate_time_slots( $start_time = '', $end_time = '', $interval_minutes = 0, $location_id = 0, $date = '' ) {
+    $config = memora_get_booking_config( $location_id, $date );
 
     if ( empty( $start_time ) ) {
         $start_time = $config['start_time'];
@@ -608,8 +706,8 @@ function memora_get_booked_slots( $date, $room_id = 0, $location_id = 0, $exclud
 
     // Chuẩn bị danh sách slot ứng viên (bước nhảy 5 phút + cấu hình chi nhánh) để bắt trọn các slot bị kẹt
     $candidate_slots = array_values( array_unique( array_merge(
-        memora_generate_time_slots( '', '', 5, $location_id ),
-        memora_generate_time_slots( '', '', 0, $location_id )
+        memora_generate_time_slots( '', '', 5, $location_id, $sanitized_date ),
+        memora_generate_time_slots( '', '', 0, $location_id, $sanitized_date )
     ) ) );
 
     // 1. Lấy danh sách giờ đã đặt từ WooCommerce Orders
