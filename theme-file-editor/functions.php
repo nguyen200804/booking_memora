@@ -554,3 +554,81 @@ add_action( 'admin_post_memora_export_unknown_orders_csv', function () {
     fclose( $out );
     exit;
 } );
+
+
+/**
+ * Tự động hủy đơn ngay khi hết 15 phút hiển thị QR (xử lý hoàn toàn trong theme, không sửa plugin).
+ * 1) Móc vào REST API kiểm tra trạng thái VietQR: nếu quá 15 phút QR mà chưa thanh toán -> Cancelled ngay.
+ */
+add_filter( 'rest_pre_dispatch', function ( $result, $server, $request ) {
+    $route = $request->get_route();
+    if ( ! preg_match( '#^/memora-vietqr/v1/order/(\d+)/status$#', $route, $m ) ) {
+        return $result;
+    }
+
+    if ( ! function_exists( 'wc_get_order' ) ) {
+        return $result;
+    }
+
+    $order_id = absint( $m[1] );
+    $key      = (string) $request->get_param( 'key' );
+    $order    = wc_get_order( $order_id );
+
+    if ( ! $order || ! $key || ! hash_equals( (string) $order->get_order_key(), $key ) ) {
+        return $result;
+    }
+
+    if ( $order->is_paid() || ! in_array( $order->get_status(), array( 'pending', 'on-hold', 'failed' ), true ) ) {
+        return $result;
+    }
+
+    // Loại trừ đơn Web admin / tạo tại quầy CRM
+    $source_type = strtolower( trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) ) );
+    if ( 'crm_walk_in' === $order->get_meta( '_booking_source' ) || in_array( $source_type, array( 'admin', 'web admin' ), true ) ) {
+        return $result;
+    }
+
+    $qr_created = absint( $order->get_meta( '_memora_vietqr_qr_created_at' ) );
+    $expires_at = $qr_created ? ( $qr_created + 15 * MINUTE_IN_SECONDS ) : 0;
+
+    if ( $expires_at > 0 && time() >= $expires_at ) {
+        $order->update_meta_data( '_booking_shooting_status', 'huy' );
+        $order->update_status(
+            'cancelled',
+            'Tự động hủy: hết thời gian quét mã QR (15 phút) chưa thanh toán.'
+        );
+    }
+
+    return $result;
+}, 10, 3 );
+
+/**
+ * 2) Phía trình duyệt: ngay giây đồng hồ QR chạm 00:00, gọi endpoint status để server hủy đơn tức thì.
+ */
+add_action( 'wp_footer', function () {
+    if ( is_admin() ) {
+        return;
+    }
+    ?>
+    <script>
+    (function () {
+        var modal = document.querySelector('.memora-vietqr-modal[data-vietqr-expiry]');
+        var statusEl = document.querySelector('.memora-vietqr-status[data-url]');
+        if (!modal || !statusEl) return;
+
+        var expiry = Number(modal.dataset.vietqrExpiry || 0) * 1000;
+        var url = statusEl.dataset.url;
+        var key = statusEl.dataset.key;
+        if (!expiry || !url || !key) return;
+
+        var endpoint = url + (url.indexOf('?') < 0 ? '?' : '&') + 'key=' + encodeURIComponent(key);
+        var waitMs = Math.max(0, expiry - Date.now()) + 300;
+
+        window.setTimeout(function () {
+            fetch(endpoint, { cache: 'no-store', credentials: 'omit', headers: { 'Accept': 'application/json' } })
+                .catch(function () {});
+        }, waitMs);
+    })();
+    </script>
+    <?php
+}, 99 );
