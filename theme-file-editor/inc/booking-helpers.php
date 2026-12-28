@@ -1280,3 +1280,214 @@ function memora_acquire_slot_lock( $date, $dia_chi_id = 0, $room_id = 0, $timeou
 //====================================
 // END - KHÓA CHỐNG ĐẶT TRÙNG GIỜ
 //====================================
+
+
+//====================================
+// START - TỰ HỦY ĐƠN ONLINE QUÁ HẠN & CHỐNG NHẢY 2 LỊCH
+//====================================
+if ( ! defined( 'MEMORA_UNPAID_BOOKING_TTL_MINUTES' ) ) {
+    define( 'MEMORA_UNPAID_BOOKING_TTL_MINUTES', 15 );
+}
+
+/**
+ * Kiểm tra đơn có thuộc Origin: Web admin (quản trị tạo trực tiếp hoặc đặt tại quầy CRM) hay không.
+ */
+function memora_is_web_admin_origin_order( $order ) {
+    if ( ! $order instanceof WC_Order ) {
+        return false;
+    }
+    if ( 'crm_walk_in' === $order->get_meta( '_booking_source' ) ) {
+        return true;
+    }
+    $source_type = strtolower( trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) ) );
+    return in_array( $source_type, array( 'admin', 'web admin' ), true );
+}
+
+/**
+ * Kiểm tra đơn có thuộc Origin: Unknown trong WooCommerce Order Attribution hay không.
+ */
+function memora_is_unknown_origin_order( $order ) {
+    if ( ! $order instanceof WC_Order || memora_is_web_admin_origin_order( $order ) ) {
+        return false;
+    }
+    $source_type = trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) );
+    return ( '' === $source_type || 'unknown' === strtolower( $source_type ) );
+}
+
+/**
+ * Kiểm tra đơn có phải là đơn đặt lịch online đang chờ thanh toán (có thể thu hồi slot) hay không.
+ */
+function memora_is_unpaid_online_booking( $order ) {
+    if ( ! $order instanceof WC_Order ) {
+        return false;
+    }
+    if ( memora_is_web_admin_origin_order( $order ) ) {
+        return false;
+    }
+    if ( ! in_array( $order->get_status(), array( 'on-hold', 'pending' ), true ) || $order->is_paid() ) {
+        return false;
+    }
+    $has_booking = $order->get_meta( '_booking_date' ) || $order->get_meta( '_memora_booking_date' );
+    if ( ! $has_booking ) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Kiểm tra đơn đặt lịch Origin: Unknown quá 15 phút nhưng chưa ở trạng thái Completed (bao gồm pending, on-hold, processing).
+ */
+function memora_is_expired_unknown_origin_booking( $order ) {
+    if ( ! $order instanceof WC_Order || memora_is_web_admin_origin_order( $order ) ) {
+        return false;
+    }
+    if ( ! in_array( $order->get_status(), array( 'pending', 'on-hold', 'processing' ), true ) ) {
+        return false;
+    }
+    if ( ! memora_is_unknown_origin_order( $order ) ) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Hủy một đơn đặt lịch chưa thanh toán để nhả slot.
+ */
+function memora_cancel_unpaid_booking_order( $order, $reason ) {
+    if ( ! memora_is_unpaid_online_booking( $order ) ) {
+        return false;
+    }
+    $order->update_meta_data( '_booking_shooting_status', 'huy' );
+    $order->update_status( 'cancelled', $reason );
+    return true;
+}
+
+/**
+ * Lên lịch tự hủy đơn online nếu sau 15 phút khách vẫn chưa chuyển khoản VietQR.
+ */
+function memora_schedule_unpaid_booking_expiry( $order_id ) {
+    $order_id = intval( $order_id );
+    if ( $order_id <= 0 || ! function_exists( 'wp_schedule_single_event' ) ) {
+        return;
+    }
+    if ( ! wp_next_scheduled( 'memora_expire_single_unpaid_booking', array( $order_id ) ) ) {
+        wp_schedule_single_event( time() + ( MEMORA_UNPAID_BOOKING_TTL_MINUTES * MINUTE_IN_SECONDS ), 'memora_expire_single_unpaid_booking', array( $order_id ) );
+    }
+}
+
+add_action( 'memora_expire_single_unpaid_booking', 'memora_handle_expire_single_unpaid_booking' );
+function memora_handle_expire_single_unpaid_booking( $order_id ) {
+    if ( ! function_exists( 'wc_get_order' ) ) {
+        return;
+    }
+    $order = wc_get_order( intval( $order_id ) );
+    if ( ! $order ) {
+        return;
+    }
+    if ( memora_is_unpaid_online_booking( $order ) ) {
+        memora_cancel_unpaid_booking_order(
+            $order,
+            sprintf( 'Tự động hủy do quá %d phút chưa thanh toán VietQR, nhả khung giờ cho khách khác.', MEMORA_UNPAID_BOOKING_TTL_MINUTES )
+        );
+    } elseif ( memora_is_expired_unknown_origin_booking( $order ) ) {
+        $order->update_meta_data( '_booking_shooting_status', 'huy' );
+        $order->update_status(
+            'cancelled',
+            sprintf( 'Tự động hủy do quá %d phút chưa hoàn tất (Completed) với Origin: Unknown.', MEMORA_UNPAID_BOOKING_TTL_MINUTES )
+        );
+    }
+}
+
+// Cron dự phòng mỗi 5 phút để quét các đơn online chờ thanh toán quá hạn
+add_filter( 'cron_schedules', 'memora_add_five_minute_cron_schedule' );
+function memora_add_five_minute_cron_schedule( $schedules ) {
+    if ( ! isset( $schedules['memora_every_5_min'] ) ) {
+        $schedules['memora_every_5_min'] = array(
+            'interval' => 5 * MINUTE_IN_SECONDS,
+            'display'  => 'Every 5 Minutes (Memora Booking Cleanup)',
+        );
+    }
+    return $schedules;
+}
+
+add_action( 'init', 'memora_ensure_unpaid_cleanup_cron' );
+function memora_ensure_unpaid_cleanup_cron() {
+    if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( 'memora_cleanup_expired_unpaid_bookings' ) ) {
+        wp_schedule_event( time() + 60, 'memora_every_5_min', 'memora_cleanup_expired_unpaid_bookings' );
+    }
+}
+
+add_action( 'memora_cleanup_expired_unpaid_bookings', 'memora_run_cleanup_expired_unpaid_bookings' );
+function memora_run_cleanup_expired_unpaid_bookings() {
+    if ( ! function_exists( 'wc_get_orders' ) ) {
+        return;
+    }
+    $cutoff_ts = time() - ( MEMORA_UNPAID_BOOKING_TTL_MINUTES * MINUTE_IN_SECONDS );
+    $orders    = wc_get_orders( array(
+        'limit'        => 50,
+        'status'       => array( 'wc-pending', 'wc-on-hold', 'wc-processing' ),
+        'date_created' => '<' . $cutoff_ts,
+    ) );
+
+    if ( empty( $orders ) ) {
+        return;
+    }
+
+    foreach ( $orders as $order ) {
+        if ( memora_is_expired_unknown_origin_booking( $order ) ) {
+            $order->update_meta_data( '_booking_shooting_status', 'huy' );
+            $order->update_status(
+                'cancelled',
+                sprintf( 'Tự động hủy định kỳ do quá %d phút chưa Completed (Origin: Unknown), nhả khung giờ.', MEMORA_UNPAID_BOOKING_TTL_MINUTES )
+            );
+        } elseif ( memora_is_unpaid_online_booking( $order ) ) {
+            memora_cancel_unpaid_booking_order(
+                $order,
+                sprintf( 'Tự động hủy định kỳ do quá %d phút chưa thanh toán VietQR, nhả khung giờ.', MEMORA_UNPAID_BOOKING_TTL_MINUTES )
+            );
+        }
+    }
+}
+
+/**
+ * Tìm các đơn online chưa thanh toán gần đây của cùng SĐT (trong vòng $minutes phút).
+ * Dùng để tránh tình trạng khách quay lại đặt giờ khác tạo 2 đơn giữ 2 slot cùng lúc.
+ */
+function memora_find_recent_unpaid_online_bookings( $phone, $minutes = 30 ) {
+    if ( empty( $phone ) || ! function_exists( 'wc_get_orders' ) ) {
+        return array();
+    }
+    $clean_phone = preg_replace( '/\s+/', '', (string) $phone );
+    if ( empty( $clean_phone ) ) {
+        return array();
+    }
+
+    $since_ts = time() - ( intval( $minutes ) * MINUTE_IN_SECONDS );
+    $orders   = wc_get_orders( array(
+        'limit'        => 10,
+        'status'       => array( 'wc-on-hold', 'wc-pending' ),
+        'date_created' => '>' . $since_ts,
+        'meta_query'   => array(
+            'relation' => 'OR',
+            array(
+                'key'   => '_booking_phone',
+                'value' => $clean_phone,
+            ),
+            array(
+                'key'   => '_billing_phone',
+                'value' => $clean_phone,
+            ),
+        ),
+    ) );
+
+    $result = array();
+    foreach ( $orders as $order ) {
+        if ( memora_is_unpaid_online_booking( $order ) ) {
+            $result[] = $order;
+        }
+    }
+    return $result;
+}
+//====================================
+// END - TỰ HỦY ĐƠN ONLINE QUÁ HẠN & CHỐNG NHẢY 2 LỊCH
+//====================================

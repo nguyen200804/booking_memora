@@ -153,6 +153,40 @@ function memora_ajax_submit_booking() {
         wp_send_json_error( array( 'message' => 'Hệ thống đang bận xử lý đặt lịch khác, bạn vui lòng thử lại sau vài giây nhé!', 'slot_conflict' => true ) );
     }
 
+    // Chống nhảy 2 lịch cho cùng 1 khách:
+    // - Nếu cùng SĐT đang có đơn chờ QR cho ĐÚNG ngày/giờ/phòng này -> mở lại chính đơn đó để quét QR.
+    // - Nếu cùng SĐT vừa tạo đơn chờ QR cho giờ/phòng khác (chưa thanh toán) -> hủy đơn chờ cũ để nhả slot.
+    if ( function_exists( 'memora_find_recent_unpaid_online_bookings' ) ) {
+        $recent_unpaid = memora_find_recent_unpaid_online_bookings( $phone, 30 );
+        foreach ( $recent_unpaid as $old_order ) {
+            $old_date    = (string) ( $old_order->get_meta( '_booking_date' ) ?: $old_order->get_meta( '_memora_booking_date' ) );
+            $old_time    = (string) ( $old_order->get_meta( '_booking_time' ) ?: $old_order->get_meta( '_memora_booking_time' ) );
+            $old_room_id = intval( $old_order->get_meta( '_booking_phong_id' ) );
+            $old_loc_id  = intval( $old_order->get_meta( '_booking_dia_chi_id' ) );
+
+            if ( $old_date === $date && $old_time === $time && $old_room_id === $phong_id && $old_loc_id === $dia_chi_id ) {
+                $old_code = (string) ( $old_order->get_meta( '_memora_booking_code' ) ?: $old_order->get_meta( '_booking_code' ) );
+                $old_url  = add_query_arg( 'memora_pending', $old_order->get_order_key(), wc_get_checkout_url() );
+                wp_send_json_success( array(
+                    'booking_id'    => $old_order->get_id(),
+                    'booking_code'  => $old_code,
+                    'date'          => $date,
+                    'time'          => $time,
+                    'package_name'  => $pkg_name,
+                    'total_price'   => memora_format_price( $total_price ),
+                    'deposit_price' => memora_format_price( $deposit_price ),
+                    'wc_order_url'  => $old_url,
+                    'html'          => '',
+                ) );
+            } else {
+                memora_cancel_unpaid_booking_order(
+                    $old_order,
+                    sprintf( 'Khách (%s) đặt lại khung giờ mới (%s %s), tự động hủy đơn chờ cũ để nhả slot.', $phone, $date, $time )
+                );
+            }
+        }
+    }
+
     // Concurrency Check: Kiểm tra xung đột cả 2 chiều [T_new, T_new + D_new] (cô lập theo phòng & chi nhánh)
     $new_duration = function_exists( 'memora_get_package_duration' ) ? memora_get_package_duration( $pkg_name, $dia_chi_id ) : 0;
     $has_conflict = function_exists( 'memora_check_slot_conflict' )
@@ -332,8 +366,10 @@ function memora_create_wc_order_for_booking( $data ) {
         $order->update_meta_data( '_booking_duration',  $duration );
     }
     $order->update_meta_data( '_booking_total_price',   $data['total_price'] );
-    $order->update_meta_data( '_booking_deposit_price', $pay_amount );
-    $order->update_meta_data( '_booking_created_at',    current_time( 'mysql' ) );
+    $order->update_meta_data( '_booking_deposit_price',  $pay_amount );
+    $order->update_meta_data( '_booking_payment_status', 'chua_thanh_toan' );
+    $order->update_meta_data( '_booking_source',         'online' );
+    $order->update_meta_data( '_booking_created_at',     current_time( 'mysql' ) );
 
     if ( ! empty( $data['ig'] ) ) {
         $order->update_meta_data( '_memora_ig',             $data['ig'] );
@@ -367,6 +403,10 @@ function memora_create_wc_order_for_booking( $data ) {
     $order->calculate_totals( false );
     $order->set_status( 'on-hold', 'Đơn đặt lịch mới chờ chuyển khoản VietQR.' );
     $order->save();
+
+    if ( function_exists( 'memora_schedule_unpaid_booking_expiry' ) ) {
+        memora_schedule_unpaid_booking_expiry( $order->get_id() );
+    }
 
     // Dọn dẹp giỏ hàng sau khi tạo đơn thành công
     if ( function_exists( 'WC' ) && WC()->cart ) {

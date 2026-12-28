@@ -327,3 +327,83 @@ function memora_fix_dia_chi_taxonomy_for_elementor() {
     $wp_taxonomies['dia-chi']->show_in_nav_menus = true;
     $wp_taxonomies['dia-chi']->show_ui           = true;
 }
+
+
+
+
+
+
+
+
+
+
+/**
+ * Tự động hủy đơn có Origin "Unknown", chưa thanh toán quá 15 phút.
+ */
+
+// 1. Lên lịch quét mỗi 5 phút.
+add_action( 'init', function () {
+    if ( ! function_exists( 'as_has_scheduled_action' ) ) {
+        return;
+    }
+
+    if ( ! as_has_scheduled_action( 'auo_cancel_unknown_orders' ) ) {
+        as_schedule_recurring_action( time(), 5 * MINUTE_IN_SECONDS, 'auo_cancel_unknown_orders' );
+    }
+}, 20 );
+
+// 2. Kiểm tra đơn có Origin "Unknown" (loại trừ đơn Web admin / tạo tại quầy CRM).
+function auo_is_unknown_origin( $order ) {
+    if ( 'crm_walk_in' === $order->get_meta( '_booking_source' ) ) {
+        return false;
+    }
+
+    $source_type = strtolower( trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) ) );
+    $known       = array( 'utm', 'organic', 'referral', 'typein', 'admin', 'web admin', 'mobile_app' );
+
+    return ! in_array( $source_type, $known, true );
+}
+
+// 3. Quét và hủy đơn.
+add_action( 'auo_cancel_unknown_orders', function () {
+    // Tắt Order Attribution thì mọi đơn đều "Unknown" => dừng lại.
+    if ( 'yes' !== get_option( 'woocommerce_feature_order_attribution_enabled', 'yes' ) ) {
+        return;
+    }
+
+    $cutoff = time() - ( 15 * MINUTE_IN_SECONDS );
+
+    $order_ids = wc_get_orders( array(
+        'type'         => 'shop_order',
+        'status'       => array( 'pending', 'on-hold', 'failed' ),
+        'date_created' => '<' . $cutoff,
+        'orderby'      => 'date',
+        'order'        => 'DESC',
+        'limit'        => 30,
+        'return'       => 'ids',
+    ) );
+
+    foreach ( $order_ids as $order_id ) {
+        $order = wc_get_order( $order_id );
+
+        if ( ! $order ) {
+            continue;
+        }
+
+        // Bỏ qua đơn đã thanh toán hoặc từng Completed.
+        if ( $order->get_date_paid() || $order->get_date_completed() || $order->is_paid() ) {
+            continue;
+        }
+
+        // Chỉ xử lý Origin Unknown.
+        if ( ! auo_is_unknown_origin( $order ) ) {
+            continue;
+        }
+
+        $order->update_meta_data( '_booking_shooting_status', 'huy' );
+        $order->update_status(
+            'cancelled',
+            'Tự động hủy: Origin Unknown, chưa thanh toán sau 15 phút.'
+        );
+    }
+} );

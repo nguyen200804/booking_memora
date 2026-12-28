@@ -272,14 +272,12 @@ function memora_crm_get_order_data( $order_or_id ) {
     }
 
     // --- Các trạng thái CRM chuyên biệt (kèm fallback thông minh nếu đơn chưa lưu) ---
-    // 1. Thanh toán
+    // 1. Thanh toán (chỉ coi là đã CK khi đơn thực sự đã thanh toán, tránh gán nhầm "Đã cọc" cho đơn on-hold chờ QR)
     $payment_status = $order->get_meta( '_booking_payment_status' );
     if ( empty( $payment_status ) ) {
         $wc_status = $order->get_status();
-        if ( in_array( $wc_status, array( 'processing', 'completed' ), true ) ) {
+        if ( in_array( $wc_status, array( 'processing', 'completed' ), true ) || $order->is_paid() ) {
             $payment_status = 'da_ck';
-        } elseif ( $deposit > 0 ) {
-            $payment_status = 'da_coc';
         } else {
             $payment_status = 'chua_thanh_toan';
         }
@@ -596,10 +594,10 @@ function memora_crm_init_order_meta_defaults( $order ) {
         return;
     }
 
-    // Mặc định trạng thái thanh toán ban đầu
+    // Mặc định trạng thái thanh toán ban đầu: chỉ "da_ck" khi đơn đã thanh toán thật
     if ( ! $order->get_meta( '_booking_payment_status' ) ) {
-        $deposit = floatval( $order->get_meta( '_booking_deposit_price' ) );
-        $status  = ( $deposit > 0 ) ? 'da_ck' : 'chua_thanh_toan';
+        $is_paid = $order->is_paid() || in_array( $order->get_status(), array( 'processing', 'completed' ), true );
+        $status  = $is_paid ? 'da_ck' : 'chua_thanh_toan';
         $order->update_meta_data( '_booking_payment_status', $status );
     }
 
@@ -628,4 +626,40 @@ function memora_crm_init_order_meta_defaults( $order ) {
     }
 
     $order->save();
+}
+
+
+/**
+ * 5. ĐỒNG BỘ TRẠNG THÁI THANH TOÁN & HỦY LỊCH TỰ ĐỘNG KHI ĐƠN WC ĐỔI TRẠNG THÁI
+ */
+add_action( 'woocommerce_order_status_changed', 'memora_crm_sync_meta_on_wc_status_change', 10, 4 );
+function memora_crm_sync_meta_on_wc_status_change( $order_id, $old_status, $new_status, $order ) {
+    if ( ! $order instanceof WC_Order ) {
+        return;
+    }
+
+    $has_booking = $order->get_meta( '_booking_date' ) || $order->get_meta( '_memora_booking_date' );
+    if ( ! $has_booking ) {
+        return;
+    }
+
+    $changed = false;
+
+    if ( in_array( $new_status, array( 'processing', 'completed' ), true ) ) {
+        $cur_pay = $order->get_meta( '_booking_payment_status' );
+        if ( empty( $cur_pay ) || 'chua_thanh_toan' === $cur_pay ) {
+            $order->update_meta_data( '_booking_payment_status', 'da_ck' );
+            $changed = true;
+        }
+    } elseif ( 'cancelled' === $new_status ) {
+        $cur_shoot = $order->get_meta( '_booking_shooting_status' );
+        if ( empty( $cur_shoot ) || 'cho_chup' === $cur_shoot ) {
+            $order->update_meta_data( '_booking_shooting_status', 'huy' );
+            $changed = true;
+        }
+    }
+
+    if ( $changed ) {
+        $order->save();
+    }
 }

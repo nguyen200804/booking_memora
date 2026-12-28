@@ -311,7 +311,12 @@ function memora_link_wc_order_to_booking( $order ) {
     }
     $order->update_meta_data( '_booking_total_price',   $pending['total_price'] ?? 0 );
     $order->update_meta_data( '_booking_deposit_price', $deposit );
+    $order->update_meta_data( '_booking_source',        'online' );
     $order->update_meta_data( '_booking_created_at',    current_time( 'mysql' ) );
+
+    if ( function_exists( 'memora_schedule_unpaid_booking_expiry' ) ) {
+        memora_schedule_unpaid_booking_expiry( $order->get_id() );
+    }
 
     if ( ! empty( $pending['room_id'] ) ) {
         $order->update_meta_data( '_booking_phong_id',   $pending['room_id'] );

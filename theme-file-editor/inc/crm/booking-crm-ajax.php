@@ -529,6 +529,7 @@ function memora_crm_ajax_quick_book() {
     $order->update_meta_data( '_booking_print_status',    'chua_in' );
     $order->update_meta_data( '_booking_background_note', $bg_note );
     $order->update_meta_data( '_booking_source',          'crm_walk_in' );
+    $order->update_meta_data( '_wc_order_attribution_source_type', 'admin' );
     $order->update_meta_data( '_booking_created_at',      current_time( 'mysql' ) );
 
     // Trạng thái đơn hàng WooCommerce tương ứng
