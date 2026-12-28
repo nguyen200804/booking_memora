@@ -48,9 +48,31 @@ function memora_crm_verify_request() {
 // =====================================================================
 // 1. API: LẤY MA TRẬN LỊCH CHỤP THEO NGÀY & CHI NHÁNH
 // =====================================================================
+// =====================================================================
+// ĐÁNH DẤU PHIÊN BẢN THAY ĐỔI ĐỂ CRM ĐỒNG BỘ REAL-TIME SIÊU NHẸ
+// =====================================================================
+function memora_crm_bump_schedule_version() {
+    update_option( 'memora_crm_schedule_version', (string) round( microtime( true ) * 1000 ), true );
+}
+add_action( 'woocommerce_new_order', 'memora_crm_bump_schedule_version', 99 );
+add_action( 'woocommerce_update_order', 'memora_crm_bump_schedule_version', 99 );
+add_action( 'woocommerce_order_status_changed', 'memora_crm_bump_schedule_version', 99 );
+add_action( 'woocommerce_checkout_order_created', 'memora_crm_bump_schedule_version', 99 );
+
 add_action( 'wp_ajax_memora_crm_get_schedule', 'memora_crm_ajax_get_schedule' );
 function memora_crm_ajax_get_schedule() {
     memora_crm_verify_request();
+
+    $current_version = (string) get_option( 'memora_crm_schedule_version', '1' );
+    $is_background   = ! empty( $_POST['is_background'] );
+    $client_version  = isset( $_POST['client_version'] ) ? sanitize_text_field( wp_unslash( $_POST['client_version'] ) ) : '';
+
+    if ( $is_background && '' !== $client_version && $client_version === $current_version ) {
+        wp_send_json_success( array(
+            'unchanged' => true,
+            'version'   => $current_version,
+        ) );
+    }
 
     // Chuẩn hóa ngày yêu cầu
     $raw_date = isset( $_POST['date'] ) ? sanitize_text_field( wp_unslash( $_POST['date'] ) ) : '';
@@ -291,6 +313,7 @@ function memora_crm_ajax_get_schedule() {
     $status_configs = memora_crm_get_status_config();
 
     wp_send_json_success( array(
+        'version'         => $current_version,
         'date'            => $date_ymd,
         'date_formatted'  => $date_dmy,
         'dia_chi_id'      => $dia_chi_id,

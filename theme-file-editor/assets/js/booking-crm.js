@@ -28,6 +28,7 @@
         statusConfigs: {},   // Cấu hình nhãn & màu sắc
         pollTimer: null,     // Bộ đếm polling ngầm
         isLoading: false,
+        scheduleVersion: '', // Phiên bản dữ liệu gần nhất từ server
         soundEnabled: true,  // Bật/tắt chuông thông báo
         prevBookingCount: -1 // Đếm số đơn để phát chuông khi có đơn mới
     };
@@ -287,11 +288,19 @@
                 nonce: memora_crm_vars.nonce,
                 date: state.date,
                 dia_chi_id: state.diaChiId,
-                interval: state.interval
+                interval: state.interval,
+                is_background: isBackground ? 1 : 0,
+                client_version: isBackground ? (state.scheduleVersion || '') : ''
             },
             success: function (res) {
                 state.isLoading = false;
                 if (res.success && res.data) {
+                    if (res.data.unchanged) {
+                        return;
+                    }
+                    if (res.data.version) {
+                        state.scheduleVersion = String(res.data.version);
+                    }
                     const prevCount = state.schedule ? (state.schedule.stats?.total_bookings || 0) : -1;
                     const newCount = res.data.stats?.total_bookings || 0;
 
@@ -1129,16 +1138,24 @@
     }
 
     /**
-     * Tự động kiểm tra làm mới dữ liệu ngầm (Auto-polling mỗi 25 giây)
+     * Tự động kiểm tra làm mới dữ liệu ngầm (Auto-polling mỗi 3 giây + sync ngay khi quay lại tab)
      */
     function startAutoPolling() {
         if (state.pollTimer) clearInterval(state.pollTimer);
-        state.pollTimer = setInterval(function () {
+
+        function tryBackgroundSync() {
             const isEditingCell = $('#memora-crm-table-container').find('input:focus, select:focus').length > 0;
             if (!document.hidden && !$('.memora-crm-modal-overlay.is-active').length && !isEditingCell && !state.isLoading) {
-                fetchSchedule(true); // Sync ngầm không hiện loading che màn hình
+                fetchSchedule(true); // Sync ngầm siêu nhẹ qua version token
             }
-        }, 25000);
+        }
+
+        state.pollTimer = setInterval(tryBackgroundSync, 3000);
+
+        $(window).off('focus.memoraCrmSync').on('focus.memoraCrmSync', tryBackgroundSync);
+        $(document).off('visibilitychange.memoraCrmSync').on('visibilitychange.memoraCrmSync', function () {
+            if (!document.hidden) tryBackgroundSync();
+        });
     }
 
     /**
