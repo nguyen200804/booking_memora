@@ -407,3 +407,150 @@ add_action( 'auo_cancel_unknown_orders', function () {
         );
     }
 } );
+
+
+/**
+ * Trang Admin xuất CSV các đơn hàng có Origin: Unknown,
+ * Status khác Cancelled & Completed, tạo cách đây hơn 15 phút.
+ */
+add_action( 'admin_menu', function () {
+    add_submenu_page(
+        'woocommerce',
+        'Xuất đơn Unknown (>15p)',
+        'Xuất đơn Unknown (>15p)',
+        'manage_woocommerce',
+        'memora-export-unknown-orders',
+        'memora_render_export_unknown_orders_page'
+    );
+} );
+
+function memora_query_unknown_non_final_orders( $limit = -1 ) {
+    if ( ! function_exists( 'wc_get_orders' ) || ! function_exists( 'wc_get_order_statuses' ) ) {
+        return array();
+    }
+
+    // Lấy tất cả status trừ cancelled và completed
+    $all_statuses    = array_keys( wc_get_order_statuses() );
+    $target_statuses = array_values( array_diff( $all_statuses, array( 'wc-cancelled', 'wc-completed' ) ) );
+
+    $cutoff = time() - ( 15 * MINUTE_IN_SECONDS );
+
+    $orders = wc_get_orders( array(
+        'type'         => 'shop_order',
+        'status'       => $target_statuses,
+        'date_created' => '<' . $cutoff,
+        'orderby'      => 'date',
+        'order'        => 'DESC',
+        'limit'        => $limit,
+    ) );
+
+    $known   = array( 'utm', 'organic', 'referral', 'typein', 'admin', 'web admin', 'mobile_app' );
+    $matched = array();
+
+    foreach ( $orders as $order ) {
+        $source_type = strtolower( trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) ) );
+        if ( ! in_array( $source_type, $known, true ) ) {
+            $matched[] = $order;
+        }
+    }
+
+    return $matched;
+}
+
+function memora_render_export_unknown_orders_page() {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Bạn không có quyền truy cập trang này.' );
+    }
+
+    $export_url = wp_nonce_url(
+        admin_url( 'admin-post.php?action=memora_export_unknown_orders_csv' ),
+        'memora_export_unknown_orders_nonce'
+    );
+    $orders = memora_query_unknown_non_final_orders( -1 );
+    ?>
+    <div class="wrap">
+        <h1>Xuất đơn hàng Origin: Unknown (trên 15 phút, chưa Cancelled/Completed)</h1>
+        <p>Tìm thấy <strong><?php echo count( $orders ); ?></strong> đơn hàng thỏa điều kiện.</p>
+        <p>
+            <a href="<?php echo esc_url( $export_url ); ?>"
+               class="button button-primary"
+               onclick="return confirm('Xác nhận tải file CSV và chuyển toàn bộ <?php echo count( $orders ); ?> đơn hàng này sang trạng thái Cancelled ngay?');">
+                Tải CSV &amp; Chuyển sang Cancelled ngay
+            </a>
+        </p>
+    </div>
+    <?php
+}
+
+add_action( 'admin_post_memora_export_unknown_orders_csv', function () {
+    if ( ! current_user_can( 'manage_woocommerce' ) ) {
+        wp_die( 'Bạn không có quyền thực hiện thao tác này.' );
+    }
+    check_admin_referer( 'memora_export_unknown_orders_nonce' );
+
+    if ( function_exists( 'set_time_limit' ) ) {
+        @set_time_limit( 0 );
+    }
+
+    $orders   = memora_query_unknown_non_final_orders( -1 );
+    $filename = 'unknown-orders-' . wp_date( 'Y-m-d-His' ) . '.csv';
+
+    header( 'Content-Type: text/csv; charset=UTF-8' );
+    header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
+    header( 'Pragma: no-cache' );
+    header( 'Expires: 0' );
+
+    $out = fopen( 'php://output', 'w' );
+    // UTF-8 BOM để mở bằng Excel không lỗi tiếng Việt
+    fwrite( $out, "\xEF\xBB\xBF" );
+
+    fputcsv( $out, array(
+        'ID Đơn',
+        'Mã đặt lịch',
+        'Khách hàng',
+        'SĐT',
+        'Ngày tạo',
+        'Trạng thái trước khi hủy',
+        'Trạng thái sau xử lý',
+        'Tổng tiền',
+        'Origin',
+        'Nguồn tạo (_booking_source)',
+        'Ngày chụp',
+        'Giờ chụp',
+    ) );
+
+    foreach ( $orders as $order ) {
+        $date_created  = $order->get_date_created();
+        $source_type   = trim( (string) $order->get_meta( '_wc_order_attribution_source_type' ) );
+        $booking_code  = $order->get_meta( '_memora_booking_code' ) ?: $order->get_meta( '_booking_code' );
+        $shoot_date    = $order->get_meta( '_booking_date' ) ?: $order->get_meta( '_memora_booking_date' );
+        $shoot_time    = $order->get_meta( '_booking_time' ) ?: $order->get_meta( '_memora_booking_time' );
+        $customer      = trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
+        $prev_status   = wc_get_order_status_name( $order->get_status() );
+
+        // Chuyển đơn sang Cancelled ngay sau khi ghi nhận vào file xuất
+        $order->update_meta_data( '_booking_shooting_status', 'huy' );
+        $order->update_status(
+            'cancelled',
+            'Xuất CSV danh sách Origin Unknown (>15p) và chuyển Cancelled hàng loạt.'
+        );
+
+        fputcsv( $out, array(
+            $order->get_id(),
+            $booking_code ? '#' . $booking_code : '',
+            $customer,
+            $order->get_billing_phone(),
+            $date_created ? $date_created->date_i18n( 'Y-m-d H:i:s' ) : '',
+            $prev_status,
+            'Cancelled',
+            $order->get_total(),
+            $source_type !== '' ? $source_type : 'Unknown',
+            (string) $order->get_meta( '_booking_source' ),
+            $shoot_date,
+            $shoot_time,
+        ) );
+    }
+
+    fclose( $out );
+    exit;
+} );
